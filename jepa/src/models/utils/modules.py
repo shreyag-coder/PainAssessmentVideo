@@ -354,20 +354,25 @@ class SelfAttentionWithCLS(nn.Module):
         self.proj_drop = nn.Dropout(proj_drop)
         self.use_sdpa = use_sdpa
 
-    def forward(self, z):
+    def forward(self, z, mask=None): # mask: [B, N] or [B, 1, 1, N], True = real token, False = padding
         B, N, C = z.shape
         qkv = self.qkv(z).reshape(B, N, 3, self.num_heads, self.q_k_v_dim // self.num_heads).permute(2, 0, 3, 1, 4)
         q, k, v = qkv[0], qkv[1], qkv[2]
+        if mask is not None and mask.ndim == 2:
+            mask = mask[:, None, None, :]
 
         if self.use_sdpa:
             with torch.nn.attention.sdpa_kernel(backends=[torch.nn.attention.SDPBackend.EFFICIENT_ATTENTION, torch.nn.attention.SDPBackend.MATH]):  # MATH: CPU fallback
                 z = F.scaled_dot_product_attention(
                     q, k, v,
+                    attn_mask=mask,
                     dropout_p=self.attn_drop_value if self.training else 0.0,
                     scale=self.scale
                 )
         else:
             attn = (q @ k.transpose(-2, -1)) * self.scale
+            if mask is not None:
+                attn = attn.masked_fill(~mask, float('-inf'))
             attn = attn.softmax(dim=-1)
             z = (attn @ v)
 
@@ -423,7 +428,7 @@ class SelfAttentionBlockWithCLS(nn.Module):
         self.residual_drop = StochasticDepth(residual_drop, drop_path_mode) if residual_drop > 0.0 else nn.Identity()
         assert (isinstance(self.norm1, nn.LayerNorm)), "Currently only LayerNorm is supported in SelfAttentionBlockWithCLS for stable training. Please set use_batch_norm to 0 in the config if you want to use batch normalization."
     def forward(self, z, mask=None, return_xattn=False):
-        y, _ = self.attn(self.norm1(z))
+        y, _ = self.attn(self.norm1(z), mask=mask)
         z = z + self.residual_drop(y)
         z = z + self.residual_drop(self.mlp(self.norm2(z)))
         return z, None

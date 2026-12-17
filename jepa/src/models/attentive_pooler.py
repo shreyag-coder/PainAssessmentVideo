@@ -161,10 +161,18 @@ class AttentivePooler(nn.Module):
             x = self.q_norm(x)
             z = torch.cat([q, x], dim=1)
 
-            z, _ = self.cross_attention_block(z)
+            # Padding mask for [query tokens, video tokens]: query tokens are always kept,
+            # padding tokens of short videos are ignored (True = attend, False = ignore).
+            full_mask = None
+            if mask is not None:
+                m = mask.reshape(mask.shape[0], -1).bool()
+                keep_q = torch.ones(m.shape[0], q.shape[1], dtype=torch.bool, device=m.device)
+                full_mask = torch.cat([keep_q, m], dim=1)[:, None, None, :]  # [B, 1, 1, Q + N]
+
+            z, _ = self.cross_attention_block(z, mask=full_mask)
             if self.blocks is not None:
                 for blk in self.blocks:
-                    z = blk(z)
+                    z = blk(z, mask=full_mask)
             q = z[:, :q.shape[1], :]
             return q, None
 
